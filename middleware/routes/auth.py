@@ -7,14 +7,19 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from auth import COOKIE_NAME, check_web_request, get_current_session
-from config import COOKIE_SECURE, MUSIC_DIR
+from config import COOKIE_SECURE
 from db import create_session, delete_session, get_user
 from homelab.models import owner as identity_owner
 from services import stream_buffer
 from services.navidrome_client import (
+    ensure_provisioner,
     make_credentials,
     music_folders,
     ping,
+    provision_user_library,
+)
+from services.navidrome_client import (
+    is_admin as navidrome_is_admin,
 )
 from services.passwords import verify_password
 
@@ -95,16 +100,37 @@ async def login(body: LoginRequest, request: Request, response: Response):
         raise HTTPException(status_code=502, detail="Navidrome rejected the Requiem identity")
     _clear_failures(key)
 
+    # Older installs may already have made the first Requiem account the
+    # Navidrome admin. Use it once to create the private manager, then demote it
+    # before opening a Requiem session so admin status cannot bypass library ACLs.
+    try:
+        if await navidrome_is_admin(username, salt, token):
+            if not user["is_admin"]:
+                raise HTTPException(403, "Navidrome administrator is not a Requiem administrator")
+            await ensure_provisioner((username, salt, token))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("Navidrome administrator migration failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Navidrome account isolation is not ready") from exc
+
     try:
         folders = await music_folders(username, salt, token)
+        assigned_id = user.get("library_id")
+        assigned_path = user.get("library_path")
+        accessible_ids = {int(folder["id"]) for folder in folders}
+        if assigned_id is None or assigned_path is None or accessible_ids != {int(assigned_id)}:
+            _, assigned_id, assigned_path = await provision_user_library(user)
+            folders = await music_folders(username, salt, token)
+            accessible_ids = {int(folder["id"]) for folder in folders}
+        if accessible_ids != {int(assigned_id)}:
+            raise RuntimeError("Navidrome did not restrict the account to its personal library")
     except Exception as exc:
-        log.warning("Navidrome library lookup failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="music library unavailable") from exc
-    if not folders:
-        raise HTTPException(status_code=503, detail="Navidrome has no configured music library")
+        log.warning("personal Navidrome library setup failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="personal music library is not ready") from exc
 
-    sid = create_session(username, salt, token, MUSIC_DIR, is_admin=bool(user["is_admin"]),
-                         library_id=int(folders[0]["id"]), user_id=user["id"])
+    sid = create_session(username, salt, token, assigned_path, is_admin=bool(user["is_admin"]),
+                         library_id=int(assigned_id), user_id=user["id"])
     response.headers["Cache-Control"] = "no-store"
     if web:
         response.set_cookie(COOKIE_NAME, sid, httponly=True, secure=COOKIE_SECURE,

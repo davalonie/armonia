@@ -50,9 +50,30 @@ def init_db() -> None:
                 password_hash TEXT NOT NULL,
                 is_admin INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                navidrome_user_id TEXT,
+                library_id INTEGER,
+                library_path TEXT
             )
         """)
+        # Navidrome identities and libraries are provisioned lazily on first
+        # login. Keep their stable IDs on the local account so later logins do
+        # not need to enumerate all Navidrome users/libraries again.
+        ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        personal_library_migration = not {
+            "navidrome_user_id", "library_id", "library_path",
+        }.issubset(ucols)
+        for column, definition in (
+            ("navidrome_user_id", "TEXT"),
+            ("library_id", "INTEGER"),
+            ("library_path", "TEXT"),
+        ):
+            if column not in ucols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+        if personal_library_migration:
+            # Old sessions were authorized against the shared music root. Do
+            # not let them bypass the new per-user Navidrome library grants.
+            conn.execute("DELETE FROM sessions")
         # Migrate token-schema DBs that predate the is_admin column. Existing
         # sessions default to non-admin until the user logs in again.
         scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
@@ -173,6 +194,16 @@ def get_user_by_id(user_id: str) -> dict | None:
     with _conn() as c:
         row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         return dict(row) if row else None
+
+
+def set_user_library(user_id: str, navidrome_user_id: str, library_id: int, library_path: str) -> None:
+    with _conn() as c:
+        updated = c.execute(
+            "UPDATE users SET navidrome_user_id=?,library_id=?,library_path=? WHERE id=? AND is_active=1",
+            (navidrome_user_id, int(library_id), library_path, user_id),
+        ).rowcount
+        if not updated:
+            raise HTTPException(409, "account changed while provisioning its library")
 
 
 def list_users() -> list[dict]:

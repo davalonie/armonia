@@ -22,12 +22,12 @@ services:
     security_opt: [no-new-privileges:true]
     entrypoint: [sh, -c]
     command:
-      - mkdir -p /requiem/data /requiem/cache /navidrome/data /music/shared && chown ${MUSIC_UID:-1000}:${MUSIC_GID:-1000} /requiem/data /requiem/cache /navidrome/data /music/shared
+      - mkdir -p /requiem/data /requiem/cache /navidrome/data /music/shared /music/users /music/.requiem-objects && chown ${MUSIC_UID:-1000}:${MUSIC_GID:-1000} /requiem/data /requiem/cache /navidrome/data /music/shared /music/users /music/.requiem-objects
     volumes:
       - ${REQUIEM_DATA_PATH:-./runtime/requiem}:/requiem/data
       - ${REQUIEM_CACHE_PATH:-./runtime/cache}:/requiem/cache
       - ${NAVIDROME_DATA_PATH:-./runtime/navidrome}:/navidrome/data
-      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music
 
   requiem:
     <<: *defaults
@@ -42,7 +42,7 @@ services:
     environment:
       NAVIDROME_URL: http://navidrome:4533
       NAVIDROME_EXTAUTH_USER_HEADER: X-Requiem-User
-      MUSIC_DIR: /music/shared
+      MUSIC_DIR: /music
       ARMONIA_DATA_DIR: /app/data
       MUSIC_CACHE_DIR: /app/cache
       HOME: /app/cache/home
@@ -56,7 +56,7 @@ services:
     volumes:
       - ${REQUIEM_DATA_PATH:-./runtime/requiem}:/app/data
       - ${REQUIEM_CACHE_PATH:-./runtime/cache}:/app/cache
-      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music
     networks:
       entry: {}
       music:
@@ -92,7 +92,7 @@ services:
       ND_SCANSCHEDULE: "@every 1h"
     volumes:
       - ${NAVIDROME_DATA_PATH:-./runtime/navidrome}:/data
-      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared:ro
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music:ro
     networks:
       - music
     healthcheck:

@@ -61,7 +61,7 @@ LABEL org.opencontainers.image.revision=$ARMONIA_COMMIT \
       org.opencontainers.image.version=$ARMONIA_VERSION \
       org.opencontainers.image.source=https://github.com/davalonie/armonia \
       org.opencontainers.image.title=Requiem \
-      org.opencontainers.image.description="Self-hosted music server with local accounts and a shared Navidrome catalog" \
+      org.opencontainers.image.description="Self-hosted music server with local accounts and personal Navidrome libraries" \
       org.opencontainers.image.licenses=GPL-3.0-only
 
 EXPOSE 8000

@@ -33,6 +33,8 @@ def lab(tmp_path, monkeypatch):
     root.mkdir()
     monkeypatch.setattr(safe_files, 'MUSIC_DIR', str(root))
     monkeypatch.setattr(yt, 'MUSIC_DIR', str(root))
+    # Each test may call asyncio.run repeatedly; production uses one ASGI loop.
+    monkeypatch.setattr(yt, '_download_sem', asyncio.Semaphore(yt.MAX_CONCURRENT_DOWNLOADS))
     monkeypatch.setenv('MUSIC_FREE_SPACE_RESERVE_BYTES', '0')
     sid = db.create_session('alice', 's', 't', str(root), library_id=7, user_id='alice-id')
     jobs._jobs.clear()
@@ -106,18 +108,18 @@ def test_schema_three_upgrade_preserves_data_and_is_repeatable(lab):
     store.init()
     assert store.playlist('alice-id', playlist['id']) == playlist
     with store.connection() as c:
-        assert c.execute('PRAGMA user_version').fetchone()[0] == 4
+        assert c.execute('PRAGMA user_version').fetchone()[0] == 5
         assert c.execute('SELECT count(*) FROM publication_intents').fetchone()[0] == 0
 
 
-def test_job_crash_after_rename_preserves_intent_and_blocks_all_unforced_retries(lab, monkeypatch):
+def test_job_crash_after_link_preserves_intent_and_blocks_all_unforced_retries(lab, monkeypatch):
     root, sess = lab
     job = jobs.create_job('abcdefghijk', 'Fixture', 'Tone', 'nd:alice-id')
-    rename = safe_files.os.rename
+    commit_link = safe_files._link_into_library
     def stop_after_commit(*args, **kw):
-        rename(*args, **kw)
+        commit_link(*args, **kw)
         raise Interrupted()
-    monkeypatch.setattr(safe_files.os, 'rename', stop_after_commit)
+    monkeypatch.setattr(safe_files, '_link_into_library', stop_after_commit)
     with pytest.raises(Interrupted):
         asyncio.run(download._run_download(job.job_id, job.video_id, job.artist, job.title,
                     sess['username'], sess['salt'], sess['token'], str(root), session=sess))
@@ -127,7 +129,7 @@ def test_job_crash_after_rename_preserves_intent_and_blocks_all_unforced_retries
     jobs._jobs.clear()
     jobs._active_video_ids.clear()
     store.init()
-    monkeypatch.setattr(safe_files.os, 'rename', rename)
+    monkeypatch.setattr(safe_files, '_link_into_library', commit_link)
     with pytest.raises(HTTPException) as error:
         asyncio.run(download.retry_download(job.job_id, BackgroundTasks(), sess))
     assert error.value.status_code == 409
@@ -145,10 +147,10 @@ def test_job_crash_after_rename_preserves_intent_and_blocks_all_unforced_retries
 def test_job_intent_without_rename_can_be_retried(lab, monkeypatch):
     root, sess = lab
     job = jobs.create_job('abcdefghijk', 'Fixture', 'Tone', 'nd:alice-id')
-    rename = safe_files.os.rename
+    commit_link = safe_files._link_into_library
     def stop_before_commit(*args, **kw):
         raise Interrupted()
-    monkeypatch.setattr(safe_files.os, 'rename', stop_before_commit)
+    monkeypatch.setattr(safe_files, '_link_into_library', stop_before_commit)
     with pytest.raises(Interrupted):
         asyncio.run(download._run_download(job.job_id, job.video_id, job.artist, job.title,
                     sess['username'], sess['salt'], sess['token'], str(root), session=sess))
@@ -157,7 +159,7 @@ def test_job_intent_without_rename_can_be_retried(lab, monkeypatch):
     db.init_db()
     jobs._jobs.clear()
     jobs._active_video_ids.clear()
-    monkeypatch.setattr(safe_files.os, 'rename', rename)
+    monkeypatch.setattr(safe_files, '_link_into_library', commit_link)
     tasks = BackgroundTasks()
     assert asyncio.run(download.retry_download(job.job_id, tasks, sess))['status'] == 'pending'
     assert len(tasks.tasks) == 1
@@ -168,13 +170,13 @@ def test_failed_forced_copy_does_not_replace_receipt_for_existing_recording(lab,
     async def grant():
         return 7
     original = asyncio.run(yt.download_limited('abcdefghijk', 'Fixture', 'Tone', music_dir=str(root), authorize=grant))
-    rename = safe_files.os.rename
+    commit_link = safe_files._link_into_library
     def stop_before_commit(*args, **kw):
         raise Interrupted()
-    monkeypatch.setattr(safe_files.os, 'rename', stop_before_commit)
+    monkeypatch.setattr(safe_files, '_link_into_library', stop_before_commit)
     with pytest.raises(Interrupted):
         asyncio.run(yt.download_limited('abcdefghijk', 'Fixture', 'Tone', music_dir=str(root), authorize=grant, allow_repeat=True))
-    monkeypatch.setattr(safe_files.os, 'rename', rename)
+    monkeypatch.setattr(safe_files, '_link_into_library', commit_link)
     with pytest.raises(HTTPException) as error:
         asyncio.run(yt.download_limited('abcdefghijk', 'Fixture', 'Tone', music_dir=str(root), authorize=grant))
     assert error.value.status_code == 409
@@ -184,7 +186,7 @@ def test_failed_forced_copy_does_not_replace_receipt_for_existing_recording(lab,
 
 
 @pytest.mark.parametrize('kind', ['job', 'http'])
-def test_hard_process_exit_after_rename_keeps_durable_receipt(lab, tmp_path, kind):
+def test_hard_process_exit_after_link_keeps_durable_receipt(lab, tmp_path, kind):
     root, sess = lab
     stage = tmp_path / 'staged.mp3'
     stage.write_bytes(b'fixture survived process exit')
@@ -197,11 +199,11 @@ from services import safe_files
 db.DB_PATH = Path(sys.argv[1])
 root, stage = Path(sys.argv[2]), Path(sys.argv[3])
 kind = sys.argv[4]
-rename = os.rename
+commit_link = safe_files._link_into_library
 def stop(*args, **kwargs):
-    rename(*args, **kwargs)
+    commit_link(*args, **kwargs)
     os._exit(37)
-os.rename = stop
+safe_files._link_into_library = stop
 def record(path):
     if kind == 'job':
         db.upsert_download('crashed-job', 'abcdefghijk', 'Fixture', 'Tone', 'downloading', username='nd:alice-id', file_path=path)
@@ -227,14 +229,14 @@ safe_files.publish(stage, root, 'Fixture', 'Tone', record_intent=record)
 @pytest.mark.parametrize('failure', ['crash', 'cancel'])
 def test_http_publication_interrupted_before_scan_cannot_be_downloaded_again(lab, monkeypatch, failure):
     root, sess = lab
-    renamed, release = Event(), Event()
+    linked, release = Event(), Event()
     fetched, scans = [], []
-    rename = safe_files.os.rename
+    commit_link = safe_files._link_into_library
     def stop_after_commit(*args, **kw):
-        rename(*args, **kw)
+        commit_link(*args, **kw)
         if failure == 'crash':
             raise Interrupted()
-        renamed.set()
+        linked.set()
         assert release.wait(2)
     async def fetch(*args):
         fetched.append(True)
@@ -252,14 +254,14 @@ def test_http_publication_interrupted_before_scan_cannot_be_downloaded_again(lab
     monkeypatch.setattr(source_routes.sources, 'audio_url', lambda *a: 'https://invalid.test/fixture')
     monkeypatch.setattr(source_routes.asyncio, 'create_subprocess_exec', convert)
     monkeypatch.setattr(source_routes.navidrome_client, 'scan_until', scan)
-    monkeypatch.setattr(safe_files.os, 'rename', stop_after_commit)
+    monkeypatch.setattr(safe_files, '_link_into_library', stop_after_commit)
     async def run():
         if failure == 'crash':
             with pytest.raises(Interrupted):
                 await source_routes.save('one', sess)
         else:
             task = asyncio.create_task(source_routes.save('one', sess))
-            assert await asyncio.to_thread(renamed.wait, 1)
+            assert await asyncio.to_thread(linked.wait, 1)
             task.cancel()
             release.set()
             with pytest.raises(asyncio.CancelledError):

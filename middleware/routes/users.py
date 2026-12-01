@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 import db
 from auth import get_current_session
+from services.navidrome_client import PROVISIONER_USERNAME
 from services.passwords import hash_password
 
 router = APIRouter(prefix="/api/admin/users", tags=["accounts"])
@@ -22,6 +23,8 @@ class NewUser(BaseModel):
         value = value.strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,31}", value):
             raise ValueError("Use letras, números, punto, guion o guion bajo.")
+        if value.casefold() == PROVISIONER_USERNAME.casefold():
+            raise ValueError("Ese nombre de usuario está reservado por el servicio.")
         return value
 
 

@@ -5,6 +5,7 @@ Only a dedicated music tree may be configured. Other host paths must not be
 mounted into the container. Untrusted processes must not own its parent mount.
 """
 import asyncio
+import hashlib
 import os
 import shutil
 import stat
@@ -76,10 +77,33 @@ def unlink_music(root: Path, reported: str) -> Path:
     rel = relative_file(root, reported)
     with directory(root / rel.parent) as fd:
         st = os.stat(rel.name, dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            raise ValueError("not a private regular music file")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not a regular music file")
+        object_name = None
+        object_root = Path(MUSIC_DIR)
+        try:
+            (root / rel).relative_to(object_root)
+            if st.st_nlink > 1:
+                digest = hashlib.sha256()
+                audio_fd = os.open(rel.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+                with os.fdopen(audio_fd, "rb") as audio:
+                    for chunk in iter(lambda: audio.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                object_name = digest.hexdigest() + rel.suffix.lower()
+        except ValueError:
+            # Direct unit callers and legacy files may sit outside MUSIC_DIR.
+            pass
         # unlink never follows the final component, including a concurrent swap.
         os.unlink(rel.name, dir_fd=fd)
+    if object_name:
+        try:
+            with directory(object_root / ".requiem-objects") as object_fd:
+                object_stat = os.stat(object_name, dir_fd=object_fd, follow_symlinks=False)
+                if ((object_stat.st_dev, object_stat.st_ino) == (st.st_dev, st.st_ino)
+                        and object_stat.st_nlink == 1):
+                    os.unlink(object_name, dir_fd=object_fd)
+        except FileNotFoundError:
+            pass
     return root / rel
 
 
@@ -89,44 +113,86 @@ def private_file_exists(root: Path, reported: str) -> bool:
     try:
         with directory(root / rel.parent) as fd:
             st = os.stat(rel.name, dir_fd=fd, follow_symlinks=False)
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                raise ValueError("not a private regular music file")
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("not a regular music file")
             return True
     except FileNotFoundError:
         return False
 
 
-def publish(staged: Path, root: Path, artist: str, stem: str, final_guard=nullcontext, record_intent=None) -> str:
-    """Copy a tagged private staging file; never open an existing library file.
+def _link_into_library(object_fd: int, object_name: str, library_fd: int, name: str) -> None:
+    os.link(object_name, name, src_dir_fd=object_fd, dst_dir_fd=library_fd, follow_symlinks=False)
 
-    UUID filenames preserve older downloads and prevent overwrite races. A
-    partially written file stays hidden until rename within the same dirfd.
+
+def publish(staged: Path, root: Path, artist: str, stem: str, final_guard=nullcontext, record_intent=None,
+            object_root: Path | None = None) -> str:
+    """Store audio once, then atomically hard-link it into the owner's library.
+
+    The content-addressed object directory and per-user libraries must share a
+    filesystem. UUID destinations preserve older downloads and never overwrite.
     """
     if any(Path(s).name != s or s in {"", ".", ".."} for s in (artist, stem)):
         raise ValueError("invalid filename")
     with directory(root):
         pass  # roots must already exist; do not create arbitrary host trees
-    with directory(root / artist, create=True) as fd:
-        unique = uuid.uuid4().hex
-        name = f"{stem[:180]} [{unique}]{staged.suffix}"
-        temp = f".import-{unique}"
-        out = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        try:
-            with os.fdopen(out, "wb") as dst, staged.open("rb") as src:
-                shutil.copyfileobj(src, dst)
-                dst.flush()
-                os.fsync(dst.fileno())
-            # Commit the destination before rename. A restart can distinguish
-            # an unfinished intention from a published but not yet indexed file.
-            # Do not nest this database write inside final_guard's transaction.
-            if record_intent:
-                record_intent(str(root / artist / name))
-            with final_guard():
-                os.rename(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
-                os.fsync(fd)
-        finally:
+    shared_root = Path(object_root) if object_root is not None else root
+    if not shared_root.is_absolute() or ".." in shared_root.parts:
+        raise ValueError("invalid object-store root")
+    root.relative_to(shared_root)
+    with directory(shared_root):
+        pass
+    digest = hashlib.sha256()
+    with staged.open("rb") as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+            digest.update(chunk)
+    object_name = digest.hexdigest() + staged.suffix.lower()
+    unique = uuid.uuid4().hex
+    temp = f".object-{unique}"
+    name = f"{stem[:160]} [{unique}]{staged.suffix.lower()}"
+    # Persist the intended path before writing a durable object or final link.
+    # Recovery can distinguish a completed link from an interrupted publication.
+    if record_intent:
+        record_intent(str(root / artist / name))
+    with directory(shared_root / ".requiem-objects", create=True) as object_fd:
+        object_stat = os.fstat(object_fd)
+        with directory(root / artist, create=True) as library_fd:
+            if object_stat.st_dev != os.fstat(library_fd).st_dev:
+                raise OSError("personal music libraries and the Requiem object store must share a filesystem")
+            out = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=object_fd)
             try:
-                os.unlink(temp, dir_fd=fd)
-            except FileNotFoundError:
-                pass
+                with os.fdopen(out, "wb") as dst, staged.open("rb") as src:
+                    shutil.copyfileobj(src, dst)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                actual = hashlib.sha256()
+                read_fd = os.open(temp, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=object_fd)
+                with os.fdopen(read_fd, "rb") as obj:
+                    for chunk in iter(lambda: obj.read(1024 * 1024), b""):
+                        actual.update(chunk)
+                if actual.hexdigest() != digest.hexdigest():
+                    raise OSError("staged audio changed while being published")
+                os.chmod(temp, 0o444, dir_fd=object_fd, follow_symlinks=False)
+                try:
+                    os.link(temp, object_name, src_dir_fd=object_fd, dst_dir_fd=object_fd, follow_symlinks=False)
+                    os.fsync(object_fd)
+                except FileExistsError:
+                    st = os.stat(object_name, dir_fd=object_fd, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size != staged.stat().st_size:
+                        raise OSError("invalid existing Requiem content object") from None
+                    existing = hashlib.sha256()
+                    read_fd = os.open(object_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=object_fd)
+                    with os.fdopen(read_fd, "rb") as obj:
+                        for chunk in iter(lambda: obj.read(1024 * 1024), b""):
+                            existing.update(chunk)
+                    if existing.hexdigest() != digest.hexdigest():
+                        raise OSError("existing Requiem content object failed integrity check") from None
+            finally:
+                try:
+                    os.unlink(temp, dir_fd=object_fd)
+                except FileNotFoundError:
+                    pass
+
+                with final_guard():
+                    _link_into_library(object_fd, object_name, library_fd, name)
+                    os.fsync(library_fd)
     return str(root / artist / name)

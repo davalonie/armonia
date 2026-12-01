@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import Any
 
-from anyio import from_thread, to_thread
+from anyio import to_thread
 
 # YouTube extraction (search previews + downloads) needs a JavaScript runtime to
 # solve the player-signature / "nsig" challenge. The Docker image ships the Deno
@@ -579,7 +579,10 @@ def download(video_id: str, artist: str, title: str, source: str = "youtube",
         if before_publish:
             before_publish()
         with import_metrics.measure("publication"):
-            return safe_files.publish(path, root, _sanitize(artist), _sanitize(f"{artist} - {title}"), final_guard=final_guard, record_intent=record_intent)
+            return safe_files.publish(
+                path, root, _sanitize(artist), _sanitize(f"{artist} - {title}"),
+                final_guard=final_guard, record_intent=record_intent, object_root=Path(MUSIC_DIR),
+            )
 
 
 # Global ceiling on concurrent track downloads, shared across single downloads
@@ -618,7 +621,6 @@ async def download_limited(
                 lambda: download(
                     video_id, artist, title, source,
                     cancel_check=cancel_check, music_dir=music_dir, album=album,
-                    before_publish=lambda: from_thread.run(authorize),
                     final_guard=final_guard,
                     record_intent=persist,
                     artists=artists,

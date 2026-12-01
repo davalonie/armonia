@@ -153,7 +153,7 @@
 
 {#if checking}
   <div class="fixed inset-0 bg-armonia-bg flex items-center justify-center">
-    <img src="/requiem.svg" alt="" class="w-12 h-12 rounded-xl animate-pulse" draggable="false">
+    <img src="/requiem-48.png" alt="" class="w-12 h-12 rounded-xl animate-pulse" draggable="false">
   </div>
 {:else if checkError}
   <section class="music-page"><p role="alert">{checkError}</p><button on:click={checkSession}>Reintentar conexion</button></section>

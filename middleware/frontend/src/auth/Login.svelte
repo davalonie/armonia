@@ -122,7 +122,7 @@
 <div class="fixed inset-0 bg-armonia-bg flex items-center justify-center p-4 z-50">
   <div class="w-full max-w-sm">
     <div class="flex items-center gap-3 justify-center mb-10">
-      <span class="grid place-items-center w-10 h-10 rounded-xl border border-purple-200/30 bg-purple-200/10 text-purple-100 text-2xl font-serif">R</span>
+      <img src="/requiem-48.png" width="40" height="40" alt="" class="rounded-xl">
       <h1 class="font-london text-3xl text-armonia-text tracking-[.12em]">{APP_NAME}</h1>
     </div>
     <div class="bg-armonia-surface rounded-2xl p-8 border border-white/5 shadow-2xl">

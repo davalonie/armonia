@@ -30,7 +30,7 @@
 
 <main class="setup-shell">
   <section class="setup-card" aria-labelledby="setup-title">
-    <div class="setup-brand"><span class="brand-mark">R</span><span>REQUIEM</span></div>
+    <div class="setup-brand"><img class="brand-mark" src="/requiem-48.png" alt=""><span>REQUIEM</span></div>
     {#if created}
       <div class="setup-kicker">Servidor inicializado</div>
       <h1 id="setup-title">Administrador creado</h1>
@@ -69,7 +69,7 @@
   .setup-shell{min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 0%,#29202f 0%,#121015 56%);color:#f4eff7;font-family:Inter,system-ui,sans-serif}
   .setup-card{width:min(100%,460px);padding:clamp(28px,6vw,48px);border:1px solid #ffffff16;border-radius:24px;background:#1a1720eF;box-shadow:0 28px 90px #0008;backdrop-filter:blur(16px)}
   .setup-brand{display:flex;align-items:center;gap:12px;margin-bottom:48px;color:#e8d8ff;font-size:13px;font-weight:750;letter-spacing:.22em}
-  .brand-mark{display:grid;width:36px;height:36px;place-items:center;border:1px solid #d5b8ff70;border-radius:11px;background:linear-gradient(145deg,#c59cff32,#ffffff08);font-family:Georgia,serif;font-size:23px;letter-spacing:0}
+  .brand-mark{display:block;width:36px;height:36px;border-radius:11px}
   .setup-kicker{color:#c6a5ec;font-size:12px;font-weight:700;letter-spacing:.13em;text-transform:uppercase}
   h1{margin:8px 0 12px;font-size:clamp(28px,6vw,36px);line-height:1.13;letter-spacing:-.035em}
   .setup-copy,.setup-note{color:#bdb5c4;font-size:14px;line-height:1.65}

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from homelab import artist_ids, store
 from homelab.models import Track
 
+
 class Listen(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID

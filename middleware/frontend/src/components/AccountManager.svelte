@@ -30,7 +30,7 @@
 </script>
 
 <section class="account-manager" aria-labelledby="accounts-heading">
-  <div class="section-title"><div><h3 id="accounts-heading">Cuentas de Requiem</h3><p>Un catálogo compartido, con actividad privada para cada cuenta.</p></div><button class="refresh" on:click={refresh} aria-label="Actualizar cuentas"><i class="ph ph-arrows-clockwise"></i></button></div>
+  <div class="section-title"><div><h3 id="accounts-heading">Cuentas de Requiem</h3><p>Cada cuenta tiene su biblioteca, historial y estadísticas personales.</p></div><button class="refresh" on:click={refresh} aria-label="Actualizar cuentas"><i class="ph ph-arrows-clockwise"></i></button></div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if message}<p class="success" role="status">{message}</p>{/if}
   {#if loading}<p class="muted">Cargando cuentas…</p>
