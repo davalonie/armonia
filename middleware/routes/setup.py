@@ -1,3 +1,4 @@
+import logging
 import re
 
 from fastapi import APIRouter, HTTPException, Request
@@ -9,6 +10,7 @@ from services.navidrome_client import make_credentials, ping
 from services.passwords import hash_password
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
+log = logging.getLogger(__name__)
 
 
 class FirstAdmin(BaseModel):
@@ -42,8 +44,8 @@ async def create_admin(body: FirstAdmin, request: Request):
     salt, token = make_credentials(body.password)
     try:
         response = await ping(body.username, salt, token)
+        navidrome_ready = response.get("status") == "ok"
     except Exception as exc:
-        raise HTTPException(503, "administrator saved; Navidrome is not ready yet") from exc
-    if response.get("status") != "ok":
-        raise HTTPException(503, "administrator saved; Navidrome did not provision the account yet")
-    return {"ok": True, "username": user["username"]}
+        log.warning("initial Navidrome provisioning deferred (%s)", type(exc).__name__)
+        navidrome_ready = False
+    return {"ok": True, "username": user["username"], "navidromeReady": navidrome_ready}

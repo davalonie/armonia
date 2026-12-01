@@ -5,7 +5,6 @@ Access logging is disabled on this listener. It is reachable from private servic
 networks only. Possession of another user's URL grants that limited read scope.
 """
 import time
-
 from typing import Literal
 
 from fastapi import FastAPI, Query
