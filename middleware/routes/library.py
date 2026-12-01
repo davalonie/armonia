@@ -71,7 +71,7 @@ async def library_proxy(
             async with client.stream("GET",
                 f"{NAVIDROME_URL}/rest/{subpath}",
                 params=params,
-                headers=conditional,
+                headers={**navidrome_client.identity_headers(sess["username"]), **conditional},
             ) as upstream:
                 content = bytearray()
                 async for chunk in upstream.aiter_bytes(64 * 1024):

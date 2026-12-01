@@ -2,7 +2,7 @@
   import { mobile, mobileLogin } from './lib/native.js';
   import {SEARCH_SOURCE_KEY} from './lib/searchSource.js';
   import { onMount,tick } from 'svelte';
-  import { getSession, setSession, me } from './lib/api.js';
+  import { call, getSession, setSession, me } from './lib/api.js';
   import { currentView, showView } from './lib/stores/viewStore.js';
   import { initAudio, loadPlaybackSettings } from './lib/stores/playerStore.js';
   import { currentTrack,previewState } from './lib/stores/playerStore.js';
@@ -28,6 +28,7 @@
   }
 
   import Login from './auth/Login.svelte';
+  import Setup from './auth/Setup.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import MobileNav from './components/MobileNav.svelte';
   import MiniPlayer from './components/MiniPlayer.svelte';
@@ -74,6 +75,7 @@
   $: visited=new Set([...visited,$currentView]);
   let authed = false;
   let checking = true;
+  let setupRequired = false;
   let checkError = '';
   let audioEl;
   let audioInitialized = false;
@@ -83,6 +85,18 @@
     checkError='';
     // The phone's sign-in page: the native side opens the library once an account is in.
     if (mobileLogin) { checking = false; return; }
+    try {
+      const setup = await call('/api/setup/status');
+      if (setup.required) {
+        setupRequired = true;
+        checking = false;
+        return;
+      }
+    } catch {
+      checkError = 'No se pudo comprobar el estado de instalación.';
+      checking = false;
+      return;
+    }
     if (mobile) {
       try {
         const identity=await mobile.identity();
@@ -139,10 +153,12 @@
 
 {#if checking}
   <div class="fixed inset-0 bg-armonia-bg flex items-center justify-center">
-    <img src="/armonia.svg" alt="" class="w-12 h-12 rounded-xl animate-pulse" draggable="false">
+    <img src="/requiem.svg" alt="" class="w-12 h-12 rounded-xl animate-pulse" draggable="false">
   </div>
 {:else if checkError}
   <section class="music-page"><p role="alert">{checkError}</p><button on:click={checkSession}>Reintentar conexion</button></section>
+{:else if setupRequired}
+  <Setup on:complete={() => { setupRequired = false; location.reload(); }} />
 {:else if !authed}
   <Login on:success={onLoginSuccess} />
 {:else}

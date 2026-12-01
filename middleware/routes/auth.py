@@ -7,19 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from auth import COOKIE_NAME, check_web_request, get_current_session
-from config import COOKIE_SECURE
-from db import create_session, delete_session
-from homelab import integrations
+from config import COOKIE_SECURE, MUSIC_DIR
+from db import create_session, delete_session, get_user
 from homelab.models import owner as identity_owner
 from services import stream_buffer
 from services.navidrome_client import (
-    get_user_context,
     make_credentials,
+    music_folders,
     ping,
 )
-from services.navidrome_client import (
-    is_admin as get_is_admin,
-)
+from services.passwords import verify_password
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -75,46 +72,45 @@ async def login(body: LoginRequest, request: Request, response: Response):
     if _is_rate_limited(key):
         raise HTTPException(status_code=429, detail="too many login attempts; try again later")
 
-    # Derive a reusable Subsonic (salt, token) from the password and verify it
-    # with a ping. The cleartext password is used only here and never stored.
+    user = get_user(body.username)
+    if not user or not user["is_active"] or not verify_password(body.password, user["password_hash"]):
+        _record_failure(key)
+        raise HTTPException(status_code=401, detail="invalid credentials")
+    username = user["username"]
+
+    # Navidrome trusts only the Requiem container and receives this identity via
+    # its ExtAuth header. Password verification and account roles stay local.
     salt, token = make_credentials(body.password)
     try:
-        r = await ping(body.username, salt, token)
+        r = await ping(username, salt, token)
         authed = r.get("status") == "ok"
     except Exception as exc:
         # Navidrome unreachable/errored. This is NOT a bad-credential attempt, so
         # don't count it against the rate limit and don't disguise it as a 401 —
         # log the real cause and tell the client the music server is down.
         log.warning("login ping to Navidrome failed (%s)", type(exc).__name__)
-        raise HTTPException(
-            status_code=502, detail="music server unreachable"
-        ) from exc
+        raise HTTPException(status_code=502, detail="music server unreachable") from exc
 
     if not authed:
-        _record_failure(key)
-        raise HTTPException(status_code=401, detail="invalid credentials")
+        raise HTTPException(status_code=502, detail="Navidrome rejected the Requiem identity")
     _clear_failures(key)
 
-    # Resolve the user's library path once (needs the native password login) and
-    # persist that instead of the password, so downloads can route to it later.
-    context = await get_user_context(body.username, body.password)
-    if not context.get("id"):
-        raise HTTPException(502, "could not resolve Navidrome identity")
-    libs = context["libraries"]
-    library_path = libs[0]["path"] if libs else None
-    library_id = libs[0].get("id") if libs else None
+    try:
+        folders = await music_folders(username, salt, token)
+    except Exception as exc:
+        log.warning("Navidrome library lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="music library unavailable") from exc
+    if not folders:
+        raise HTTPException(status_code=503, detail="Navidrome has no configured music library")
 
-    # Persist the role for operations requiring an explicit administrator grant.
-    admin = await get_is_admin(body.username, salt, token)
-
-    sid = create_session(body.username, salt, token, library_path, is_admin=admin, library_id=library_id, user_id=context["id"])
-    await integrations.link_on_login(str(context["id"]), body.username, body.password)
+    sid = create_session(username, salt, token, MUSIC_DIR, is_admin=bool(user["is_admin"]),
+                         library_id=int(folders[0]["id"]), user_id=user["id"])
     response.headers["Cache-Control"] = "no-store"
     if web:
         response.set_cookie(COOKIE_NAME, sid, httponly=True, secure=COOKIE_SECURE,
                             samesite="strict", max_age=30 * 86400, path="/")
-        return {"username": body.username, "userId": context["id"]}
-    return {"sessionId": sid, "username": body.username, "userId": context["id"]}
+        return {"username": username, "userId": user["id"], "isAdmin": bool(user["is_admin"])}
+    return {"sessionId": sid, "username": username, "userId": user["id"], "isAdmin": bool(user["is_admin"])}
 
 
 @router.post("/api/logout")
@@ -127,4 +123,4 @@ async def logout(response: Response, sess: dict = Depends(get_current_session)):
 
 @router.get("/api/me")
 async def me(sess: dict = Depends(get_current_session)):
-    return {"username": sess["username"], "userId": sess.get("user_id")}
+    return {"username": sess["username"], "userId": sess.get("user_id"), "isAdmin": bool(sess.get("is_admin"))}

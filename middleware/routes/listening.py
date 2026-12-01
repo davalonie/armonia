@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request, Response
 
 from auth import get_current_session
-from homelab import integrations, listening, listening_stats, recordings, store
+from homelab import listening, listening_stats, recordings, store
 from homelab.models import owner
 
 router = APIRouter(prefix="/api/listening", tags=["private statistics"])
@@ -24,25 +24,10 @@ async def event(body: listening.Listen, sess=Depends(get_current_session)):
     return listening.accept(user, body, canonical)
 
 
-@router.get("/status")
-def status(sess=Depends(get_current_session)):
-    with store.connection() as c:
-        rows = c.execute("SELECT state, count(*) AS count FROM outbox WHERE owner=? GROUP BY state", (owner(sess),))
-        return {"delivery": {r[0]: r[1] for r in rows}}
-
-
-@router.post("/retry")
-def retry(sess=Depends(get_current_session)):
-    # The same immutable event/timestamp is delivered again, never a new listen.
-    with store.connection(write=True) as c:
-        result = c.execute("UPDATE outbox SET state='pending',next_try=0,error=NULL "
-            "WHERE owner=? AND state='blocked' AND destination='koito'", (owner(sess),))
-        return {"queued": result.rowcount}
-
-
 @router.get("/top/{kind}")
-async def top(kind: str, period: str = "month", sess=Depends(get_current_session)):
-    return await integrations.koito_read(owner(sess), kind, period)
+def top(kind: Literal["artists", "songs", "albums"], period: Literal["week", "month", "quarter", "year", "always"] = "month",
+        sess=Depends(get_current_session)):
+    return listening_stats.summary(owner(sess), period, int(time.time()))[kind]
 
 
 @router.get("/summary")

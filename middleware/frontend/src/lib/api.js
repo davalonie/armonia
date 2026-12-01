@@ -18,10 +18,10 @@ export function getSession() {
 }
 
 export function setSession(s) {
-  currentSession=s ? { username:s.username, userId:s.userId } : null;
+  currentSession=s ? { username:s.username, userId:s.userId, isAdmin:!!s.isAdmin } : null;
   if (mobile) return;
   if (s) {
-    localStorage.setItem(KEY_SESSION, JSON.stringify({ username: s.username, userId: s.userId }));
+    localStorage.setItem(KEY_SESSION, JSON.stringify({ username: s.username, userId: s.userId, isAdmin:!!s.isAdmin }));
   } else {
     localStorage.removeItem(KEY_SESSION);
   }

@@ -10,7 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from db import init_db
-from homelab import audio_cache, listening, releases
+from homelab import audio_cache, releases
 from homelab import store as music_store
 from routes import (
     artist,
@@ -23,12 +23,13 @@ from routes import (
     manual_inbox,
     membership,
     mixed_playlists,
-    oidc,
     playlist_edit,
     search,
+    setup,
     stats,
     stream,
     tracks,
+    users,
 )
 from routes import auth as auth_routes
 from routes import listening as listening_routes
@@ -43,8 +44,6 @@ async def lifespan(_: FastAPI):
     init_db()
     music_store.init()
     releases.init()
-    listening.recover()
-    task = asyncio.create_task(listening.worker())
     cache_task = asyncio.create_task(audio_cache.worker())
     saver_task = asyncio.create_task(stream._low.worker())
     try:
@@ -53,15 +52,12 @@ async def lifespan(_: FastAPI):
         saver_task.cancel()
         with suppress(asyncio.CancelledError):
             await saver_task
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
         cache_task.cancel()
         with suppress(asyncio.CancelledError):
             await cache_task
 
 
-app = FastAPI(title="Music Homelab", lifespan=lifespan)
+app = FastAPI(title="Requiem", lifespan=lifespan)
 
 
 @app.exception_handler(httpx.HTTPError)
@@ -142,7 +138,8 @@ app.add_middleware(NoCacheStaticMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(auth_routes.router)
-app.include_router(oidc.router)
+app.include_router(setup.router)
+app.include_router(users.router)
 app.include_router(mixed_playlists.router)
 app.include_router(discover.router)
 app.include_router(home.router)

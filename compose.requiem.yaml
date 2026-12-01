@@ -1,0 +1,112 @@
+name: requiem
+
+x-defaults: &defaults
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 192
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+services:
+  music-init:
+    image: busybox:1.37.0
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [sh, -c]
+    command:
+      - mkdir -p /requiem/data /requiem/cache /navidrome/data /music/shared && chown ${MUSIC_UID:-1000}:${MUSIC_GID:-1000} /requiem/data /requiem/cache /navidrome/data /music/shared
+    volumes:
+      - ${REQUIEM_DATA_PATH:-./runtime/requiem}:/requiem/data
+      - ${REQUIEM_CACHE_PATH:-./runtime/cache}:/requiem/cache
+      - ${NAVIDROME_DATA_PATH:-./runtime/navidrome}:/navidrome/data
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared
+
+  requiem:
+    <<: *defaults
+    user: "${MUSIC_UID:-1000}:${MUSIC_GID:-1000}"
+    build:
+      context: ./middleware
+      args:
+        MUSIC_APP_NAME: Requiem
+    image: requiem:local
+    ports:
+      - "${REQUIEM_BIND:-127.0.0.1}:${REQUIEM_PORT:-8000}:8000"
+    environment:
+      NAVIDROME_URL: http://navidrome:4533
+      NAVIDROME_EXTAUTH_USER_HEADER: X-Requiem-User
+      MUSIC_DIR: /music/shared
+      ARMONIA_DATA_DIR: /app/data
+      MUSIC_CACHE_DIR: /app/cache
+      HOME: /app/cache/home
+      XDG_CACHE_HOME: /app/cache
+      MUSIC_CACHE_MAX_BYTES: ${MUSIC_CACHE_MAX_BYTES:-268435456}
+      MUSIC_CACHE_TTL_SECONDS: ${MUSIC_CACHE_TTL_SECONDS:-86400}
+      MUSIC_PUBLIC_ORIGIN: ${MUSIC_PUBLIC_ORIGIN:-}
+      MUSIC_COOKIE_SECURE: ${MUSIC_COOKIE_SECURE:-false}
+      MUSIC_DELETE_USERS: ""
+      YTDLP_COOKIES_FILE: ${YTDLP_COOKIES_FILE:-}
+    volumes:
+      - ${REQUIEM_DATA_PATH:-./runtime/requiem}:/app/data
+      - ${REQUIEM_CACHE_PATH:-./runtime/cache}:/app/cache
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared
+    networks:
+      entry: {}
+      music:
+        ipv4_address: 172.30.240.2
+    depends_on:
+      music-init:
+        condition: service_completed_successfully
+      navidrome:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  navidrome:
+    <<: *defaults
+    user: "${MUSIC_UID:-1000}:${MUSIC_GID:-1000}"
+    image: deluan/navidrome:0.64.2@sha256:38dc2727bfcfd5ede290f8ada114fc90368146f265ae4701ddddbcbe2a44ee52
+    environment:
+      ND_MUSICFOLDER: /music/shared
+      ND_DATAFOLDER: /data
+      ND_LOGLEVEL: warn
+      ND_LASTFM_ENABLED: "false"
+      ND_LISTENBRAINZ_ENABLED: "false"
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_ENABLESHARING: "false"
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_ENABLEUSEREDITING: "false"
+      ND_EXTAUTH_USERHEADER: X-Requiem-User
+      ND_EXTAUTH_TRUSTEDSOURCES: 172.30.240.2/32
+      ND_SCANSCHEDULE: "@every 1h"
+    volumes:
+      - ${NAVIDROME_DATA_PATH:-./runtime/navidrome}:/data
+      - ${REQUIEM_MUSIC_PATH:-./runtime/music}:/music/shared:ro
+    networks:
+      - music
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:4533/ping]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      music-init:
+        condition: service_completed_successfully
+
+networks:
+  entry: {}
+  music:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24

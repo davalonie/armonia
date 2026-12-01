@@ -79,8 +79,8 @@
 <div class="fixed inset-0 bg-armonia-bg flex items-center justify-center p-4 z-50">
   <div class="w-full max-w-sm">
     <div class="flex items-center gap-3 justify-center mb-10">
-      <img src="/armonia.svg" alt="" class="w-10 h-10 rounded-xl" draggable="false">
-      <h1 class="font-london text-3xl text-armonia-text">{APP_NAME}</h1>
+      <span class="grid place-items-center w-10 h-10 rounded-xl border border-purple-200/30 bg-purple-200/10 text-purple-100 text-2xl font-serif">R</span>
+      <h1 class="font-london text-3xl text-armonia-text tracking-[.12em]">{APP_NAME}</h1>
     </div>
     <div class="bg-armonia-surface rounded-2xl p-8 border border-white/5 shadow-2xl">
       <h2 class="text-xl font-semibold mb-6 text-armonia-text">Iniciar sesion</h2>
@@ -141,6 +141,6 @@
           on:click={signInWithAuthentik}>Entrar con Authentik</button>
       {/if}
     </div>
-    <p class="text-center text-sm text-armonia-muted mt-6">Usa tu usuario y contraseña de Navidrome</p>
+    <p class="text-center text-sm text-armonia-muted mt-6">Inicia sesión con tu cuenta de Requiem</p>
   </div>
 </div>

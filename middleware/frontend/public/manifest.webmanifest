@@ -1,6 +1,6 @@
 {
-  "name": "Armonía",
-  "short_name": "Armonía",
+  "name": "Requiem",
+  "short_name": "Requiem",
   "description": "Tu biblioteca de música personal.",
   "lang": "es",
   "start_url": "/",
@@ -9,7 +9,6 @@
   "background_color": "#0d0b10",
   "theme_color": "#0d0b10",
   "icons": [
-    {"src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
-    {"src": "/armonia.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+    {"src": "/requiem.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
   ]
 }

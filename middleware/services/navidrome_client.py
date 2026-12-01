@@ -16,7 +16,7 @@ import httpx
 from fastapi import HTTPException
 
 import db
-from config import NAVIDROME_URL
+from config import NAVIDROME_EXTAUTH_USER_HEADER, NAVIDROME_URL
 
 log = logging.getLogger(__name__)
 
@@ -25,9 +25,28 @@ log = logging.getLogger(__name__)
 _client_scope = ContextVar("navidrome_client", default=None)
 
 
+async def _attach_requiem_identity(request: httpx.Request) -> None:
+    """Pass the locally authenticated account to Navidrome's trusted ExtAuth."""
+    if not NAVIDROME_EXTAUTH_USER_HEADER:
+        return
+    username = request.url.params.get("u")
+    if username:
+        request.headers[NAVIDROME_EXTAUTH_USER_HEADER] = username
+
+
+def identity_headers(username: str) -> dict[str, str]:
+    return {NAVIDROME_EXTAUTH_USER_HEADER: username} if NAVIDROME_EXTAUTH_USER_HEADER else {}
+
+
+def _client_options(kwargs):
+    hooks = dict(kwargs.pop("event_hooks", {}) or {})
+    hooks["request"] = [*hooks.get("request", []), _attach_requiem_identity]
+    return {**kwargs, "event_hooks": hooks}
+
+
 @asynccontextmanager
 async def connection_scope():
-    async with httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False) as client:
+    async with httpx.AsyncClient(**_client_options({"timeout": 30, "trust_env": False, "follow_redirects": False})) as client:
         token = _client_scope.set(client)
         try:
             yield
@@ -41,7 +60,7 @@ async def _client(**kwargs):
     if current is not None:
         yield current
     else:
-        async with httpx.AsyncClient(**kwargs) as client:
+        async with httpx.AsyncClient(**_client_options(kwargs)) as client:
             yield client
 
 
@@ -92,6 +111,19 @@ async def ping(username: str, salt: str, token: str) -> dict[str, Any]:
         )
         r.raise_for_status()
         return r.json().get("subsonic-response", {})
+
+
+async def music_folders(username: str, salt: str, token: str) -> list[dict[str, Any]]:
+    async with _client(timeout=10) as client:
+        r = await client.get(
+            f"{NAVIDROME_URL}/rest/getMusicFolders",
+            params=auth_params(username, salt, token),
+        )
+        r.raise_for_status()
+    body = r.json().get("subsonic-response", {})
+    if body.get("status") != "ok":
+        raise RuntimeError("Navidrome rejected the music-folder request")
+    return body.get("musicFolders", {}).get("musicFolder", []) or []
 
 
 async def is_admin(username: str, salt: str, token: str) -> bool:
