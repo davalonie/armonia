@@ -22,7 +22,6 @@ export const api = {
   top: (kind='artists', period='month') => call(`/api/listening/top/${kind}?period=${period}`),
   capabilities: t => call(`/api/sources/${t.source}/${t.source_id}/capabilities`),
   saveSource: t => call(`/api/sources/${t.source_id}/save`,{method:"POST"}),
-  delivery: () => call('/api/listening/status'),
   recent: () => call('/api/recent-playlists'),
   homePlaylists: () => call('/api/home/playlists'),
   homePlaylist: key => call(`/api/home/playlists/${encodeURIComponent(key)}`),

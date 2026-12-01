@@ -304,7 +304,7 @@ async def delete_track(track_id: str, sess: dict = Depends(get_current_session))
         raise HTTPException(403, "music deletion is not permitted")
     if not await navidrome_client.is_admin(sess["username"], sess["salt"], sess["token"]):
         raise HTTPException(403, "music deletion is no longer permitted")
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, headers=navidrome_client.identity_headers(sess["username"])) as client:
         r = await client.get(
             f"{NAVIDROME_URL}/rest/getSong",
             params={"id": track_id, **auth_params(sess["username"], sess["salt"], sess["token"])},

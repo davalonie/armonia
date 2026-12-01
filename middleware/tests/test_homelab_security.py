@@ -12,6 +12,7 @@ from auth import COOKIE_NAME
 from routes import auth, import_playlist, tracks
 from services import safe_files, ytdlp_service
 from services.safe_logging import RedactSecrets
+from services.passwords import hash_password
 
 
 @pytest.fixture
@@ -19,15 +20,21 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
     db.init_db()
     auth._login_failures.clear()
+    users = {}
+    for username, library_id in (("alice", 7), ("bob", 8)):
+        user = db.create_user(username, hash_password("fictional"))
+        library_path = str(tmp_path / "music" / "users" / user["id"])
+        db.set_user_library(user["id"], "fictional-nav-user-" + username, library_id, library_path)
+        users[username] = (user, library_id)
     async def ping(*args):
         return {"status": "ok"}
-    async def libs(username, password):
-        return {"id": "fictional-user-id-" + username, "libraries": []}
     async def admin(*args):
         return False
+    async def folders(username, *args):
+        return [{"id": users[username][1]}]
     monkeypatch.setattr(auth, "ping", ping)
-    monkeypatch.setattr(auth, "get_user_context", libs)
-    monkeypatch.setattr(auth, "get_is_admin", admin)
+    monkeypatch.setattr(auth, "music_folders", folders)
+    monkeypatch.setattr(auth, "navidrome_is_admin", admin)
     app = FastAPI()
     for r in (auth.router, import_playlist.router, tracks.router):
         app.include_router(r)
@@ -44,7 +51,7 @@ def login(c, user="alice", web=False):
 def test_cookie_login_hides_bearer_and_protects_mutations(client):
     result = login(client, web=True)
     assert result.status_code == 200
-    assert result.json() == {"username": "alice", "userId": "fictional-user-id-alice"}
+    assert result.json() == {"username": "alice", "userId": db.get_user("alice")["id"], "isAdmin": False}
     cookie = result.headers["set-cookie"]
     assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=strict"))
     assert client.get("/api/me").status_code == 403
@@ -142,16 +149,38 @@ def test_directory_symlink_blocks_delete_and_publish(tmp_path):
     assert list(outside.iterdir()) == [sensitive]
 
 
-def test_final_links_rejected(tmp_path):
+def test_symlinks_are_rejected_and_hardlinks_are_removed_without_touching_source(tmp_path):
     other = tmp_path / "other.mp3"
     other.write_bytes(b"keep")
     (tmp_path / "link.mp3").symlink_to(other)
     with pytest.raises(ValueError):
         safe_files.unlink_music(tmp_path, "link.mp3")
     os.link(other, tmp_path / "hard.mp3")
-    with pytest.raises(ValueError):
-        safe_files.unlink_music(tmp_path, "hard.mp3")
+    safe_files.unlink_music(tmp_path, "hard.mp3")
+    assert not (tmp_path / "hard.mp3").exists()
     assert other.read_bytes() == b"keep"
+
+
+def test_download_objects_are_shared_until_the_last_user_link_is_removed(tmp_path, monkeypatch):
+    root = tmp_path / "music"
+    alice = root / "users" / "alice"
+    bob = root / "users" / "bob"
+    alice.mkdir(parents=True)
+    bob.mkdir(parents=True)
+    monkeypatch.setattr(safe_files, "MUSIC_DIR", str(root))
+    staged = tmp_path / "staged.mp3"
+    staged.write_bytes(b"the same tagged audio")
+
+    a = Path(safe_files.publish(staged, alice, "Artist", "Song", object_root=root))
+    b = Path(safe_files.publish(staged, bob, "Artist", "Song", object_root=root))
+    objects = list((root / ".requiem-objects").iterdir())
+    assert len(objects) == 1
+    assert a.stat().st_ino == b.stat().st_ino == objects[0].stat().st_ino
+
+    safe_files.unlink_music(alice, str(a))
+    assert not a.exists() and b.exists() and objects[0].exists()
+    safe_files.unlink_music(bob, str(b))
+    assert not b.exists() and not objects[0].exists()
 
 
 def test_parent_swap_cannot_redirect_unlink(tmp_path, monkeypatch):

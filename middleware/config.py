@@ -30,6 +30,7 @@ def _load_dotenv(env_path: Path | None = None) -> None:
 _load_dotenv()
 
 NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://navidrome:4533")
+NAVIDROME_EXTAUTH_USER_HEADER = os.environ.get("NAVIDROME_EXTAUTH_USER_HEADER", "")
 YTDLP_COOKIES_FILE = os.environ.get("YTDLP_COOKIES_FILE", "")
 MUSIC_DIR = os.environ.get("MUSIC_DIR", "/music")
 DATA_DIR = os.environ.get("ARMONIA_DATA_DIR", "/app/data")

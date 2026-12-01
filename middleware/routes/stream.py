@@ -16,7 +16,7 @@ from services import low_quality, stream_pacing
 from services.http_ranges import single_range
 from services.low_quality import LOW_KBPS, LowStore, LowUnavailable
 from services.mp4_light import Light, LightCache, NotLightened, lighten
-from services.navidrome_client import auth_params
+from services.navidrome_client import auth_params, identity_headers
 from services.session_stream import Observation, guarded, media_tag, playback_id
 from services.stream_pacing import (
     START_MAX_BYTES,
@@ -55,7 +55,8 @@ async def stream(
     asked = "original" if whole else variant(request.headers)
     song = {}
 
-    client = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10), trust_env=False, follow_redirects=False)
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10), trust_env=False, follow_redirects=False,
+                               headers=identity_headers(sess["username"]))
     async def current_track_access():
         result = await client.get(f"{NAVIDROME_URL}/rest/getSong", params=params)
         result.raise_for_status()
@@ -256,7 +257,7 @@ def _fetcher(params, size):
     async def fetch(dest: Path):
         # Its own connection: the copy is still made if the request that asked for it goes away.
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10), trust_env=False,
-                                     follow_redirects=False) as source:
+                                     follow_redirects=False, headers=identity_headers(params.get("u", ""))) as source:
             async with source.stream("GET", f"{NAVIDROME_URL}/rest/stream", params=params) as response:
                 if response.status_code != 200:
                     raise LowUnavailable(f"source answered {response.status_code}")
@@ -282,7 +283,7 @@ async def prepare(body: Prepare, sess: dict = Depends(get_current_session)):
     someone is waiting for, so skipping to them starts at once. Only songs this account can play."""
     started = 0
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), trust_env=False,
-                                 follow_redirects=False) as client:
+                                 follow_redirects=False, headers=identity_headers(sess["username"])) as client:
         for track_id in dict.fromkeys(body.ids):
             if not track_id or len(track_id) > 200:
                 continue

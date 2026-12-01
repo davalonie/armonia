@@ -2,6 +2,7 @@
   // Ajustes y cuenta, in the same order as the app: Reproduccion, Servidor, Buscar, Biblioteca, Cuenta. The phone-only
   // sections of the app (cache, data saving, music on the phone, Android Auto) have nothing to set in a browser.
   import DeviceSettings from '../components/DeviceSettings.svelte';
+  import AccountManager from '../components/AccountManager.svelte';
   import {mobile} from '../lib/native.js';
   import {onMount} from 'svelte';
   import {getSession,setSession,logout,rescan as requestRescan,library as libApi,getStats} from '../lib/api.js';
@@ -68,7 +69,7 @@
 
 <section class="settings">
   <header>
-    <img src="/armonia.svg" alt="" class="logo" draggable="false">
+      <span class="requiem-mark" aria-hidden="true">R</span>
     <h1>Ajustes</h1>
     <button class="icon" aria-label="Actualizar" title="Actualizar" on:click={refreshAll}><i aria-hidden="true" class="ph ph-arrows-clockwise"></i></button>
   </header>
@@ -119,7 +120,8 @@
   {#if mobile}<DeviceSettings {fmtBytes} />{/if}
   <h2>Cuenta</h2>
   <div class="card pad">
-    <p class="status"><i aria-hidden="true" class="ph-fill ph-user-circle user"></i><span><b>{session?.username??'—'}</b><small>Cuenta de Navidrome</small></span></p>
+    <p class="status"><i aria-hidden="true" class="ph-fill ph-user-circle user"></i><span><b>{session?.username??'—'}</b><small>Cuenta de Requiem{session?.isAdmin?' · Administrador':''}</small></span></p>
+    {#if session?.isAdmin && !mobile}<AccountManager />{/if}
     {#if linked===true}<p>Recomendaciones: vinculadas</p>
     {:else if linked===false}
       <form on:submit|preventDefault={link}>
@@ -136,7 +138,7 @@
   </div>
 
   <footer>
-    <img src="/armonia.svg" alt="" draggable="false">
+    <span class="requiem-mark footer-mark" aria-hidden="true">R</span>
     <b>{APP_NAME}</b>
   </footer>
 </section>
@@ -144,7 +146,7 @@
 <style>
   .settings{max-width:760px;margin:0 auto;padding:1.25rem 1rem 8rem}
   header{display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem}
-  .logo{width:40px;height:40px;border-radius:10px}
+  .requiem-mark{width:40px;height:40px;display:grid;place-items:center;border:1px solid #d5b8ff70;border-radius:11px;background:linear-gradient(145deg,#c59cff32,#ffffff08);color:#e8d8ff;font-family:Georgia,serif;font-size:25px}
   h1{font-size:2rem;font-weight:800;color:#fff;flex:1}
   h2{margin:1.5rem 0 .5rem .25rem;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--color-armonia-muted)}
   .card{background:#ffffff0a;border-radius:14px;overflow:hidden}
@@ -182,6 +184,6 @@
   .spin{animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   footer{display:flex;flex-direction:column;align-items:center;gap:.25rem;margin-top:2rem;text-align:center}
-  footer img{width:56px;height:56px;border-radius:14px;margin-bottom:.35rem}
+  .footer-mark{width:56px;height:56px;border-radius:14px;margin-bottom:.35rem;font-size:34px}
   footer a{text-decoration:underline}
 </style>

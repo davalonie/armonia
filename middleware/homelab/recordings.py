@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from config import NAVIDROME_URL
 from homelab.integrations import request_json
 from homelab.models import Track
-from services.navidrome_client import auth_params
+from services.navidrome_client import auth_params, identity_headers
 
 
 def mbid(value):
@@ -24,7 +24,8 @@ def mbid(value):
 async def local_track(track_id, session):
     auth = auth_params(session["username"], session["salt"], session["token"])
     async def query(verb, ident):
-        data = await request_json(NAVIDROME_URL + "/rest/" + verb, params={**auth, "id": ident})
+        data = await request_json(NAVIDROME_URL + "/rest/" + verb,
+                                  headers=identity_headers(session["username"]), params={**auth, "id": ident})
         body = data.get("subsonic-response", {})
         if body.get("status") != "ok":
             if body.get("error", {}).get("code") == 70:

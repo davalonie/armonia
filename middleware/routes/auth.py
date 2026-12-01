@@ -8,18 +8,20 @@ from pydantic import BaseModel, Field
 
 from auth import COOKIE_NAME, check_web_request, get_current_session
 from config import COOKIE_SECURE
-from db import create_session, delete_session
-from homelab import integrations
+from db import create_session, delete_session, get_user
 from homelab.models import owner as identity_owner
 from services import stream_buffer
 from services.navidrome_client import (
-    get_user_context,
+    ensure_provisioner,
     make_credentials,
+    music_folders,
     ping,
+    provision_user_library,
 )
 from services.navidrome_client import (
-    is_admin as get_is_admin,
+    is_admin as navidrome_is_admin,
 )
+from services.passwords import verify_password
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -75,46 +77,66 @@ async def login(body: LoginRequest, request: Request, response: Response):
     if _is_rate_limited(key):
         raise HTTPException(status_code=429, detail="too many login attempts; try again later")
 
-    # Derive a reusable Subsonic (salt, token) from the password and verify it
-    # with a ping. The cleartext password is used only here and never stored.
+    user = get_user(body.username)
+    if not user or not user["is_active"] or not verify_password(body.password, user["password_hash"]):
+        _record_failure(key)
+        raise HTTPException(status_code=401, detail="invalid credentials")
+    username = user["username"]
+
+    # Navidrome trusts only the Requiem container and receives this identity via
+    # its ExtAuth header. Password verification and account roles stay local.
     salt, token = make_credentials(body.password)
     try:
-        r = await ping(body.username, salt, token)
+        r = await ping(username, salt, token)
         authed = r.get("status") == "ok"
     except Exception as exc:
         # Navidrome unreachable/errored. This is NOT a bad-credential attempt, so
         # don't count it against the rate limit and don't disguise it as a 401 —
         # log the real cause and tell the client the music server is down.
         log.warning("login ping to Navidrome failed (%s)", type(exc).__name__)
-        raise HTTPException(
-            status_code=502, detail="music server unreachable"
-        ) from exc
+        raise HTTPException(status_code=502, detail="music server unreachable") from exc
 
     if not authed:
-        _record_failure(key)
-        raise HTTPException(status_code=401, detail="invalid credentials")
+        raise HTTPException(status_code=502, detail="Navidrome rejected the Requiem identity")
     _clear_failures(key)
 
-    # Resolve the user's library path once (needs the native password login) and
-    # persist that instead of the password, so downloads can route to it later.
-    context = await get_user_context(body.username, body.password)
-    if not context.get("id"):
-        raise HTTPException(502, "could not resolve Navidrome identity")
-    libs = context["libraries"]
-    library_path = libs[0]["path"] if libs else None
-    library_id = libs[0].get("id") if libs else None
+    # Older installs may already have made the first Requiem account the
+    # Navidrome admin. Use it once to create the private manager, then demote it
+    # before opening a Requiem session so admin status cannot bypass library ACLs.
+    try:
+        if await navidrome_is_admin(username, salt, token):
+            if not user["is_admin"]:
+                raise HTTPException(403, "Navidrome administrator is not a Requiem administrator")
+            await ensure_provisioner((username, salt, token))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("Navidrome administrator migration failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Navidrome account isolation is not ready") from exc
 
-    # Persist the role for operations requiring an explicit administrator grant.
-    admin = await get_is_admin(body.username, salt, token)
+    try:
+        folders = await music_folders(username, salt, token)
+        assigned_id = user.get("library_id")
+        assigned_path = user.get("library_path")
+        accessible_ids = {int(folder["id"]) for folder in folders}
+        if assigned_id is None or assigned_path is None or accessible_ids != {int(assigned_id)}:
+            _, assigned_id, assigned_path = await provision_user_library(user)
+            folders = await music_folders(username, salt, token)
+            accessible_ids = {int(folder["id"]) for folder in folders}
+        if accessible_ids != {int(assigned_id)}:
+            raise RuntimeError("Navidrome did not restrict the account to its personal library")
+    except Exception as exc:
+        log.warning("personal Navidrome library setup failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="personal music library is not ready") from exc
 
-    sid = create_session(body.username, salt, token, library_path, is_admin=admin, library_id=library_id, user_id=context["id"])
-    await integrations.link_on_login(str(context["id"]), body.username, body.password)
+    sid = create_session(username, salt, token, assigned_path, is_admin=bool(user["is_admin"]),
+                         library_id=int(assigned_id), user_id=user["id"])
     response.headers["Cache-Control"] = "no-store"
     if web:
         response.set_cookie(COOKIE_NAME, sid, httponly=True, secure=COOKIE_SECURE,
                             samesite="strict", max_age=30 * 86400, path="/")
-        return {"username": body.username, "userId": context["id"]}
-    return {"sessionId": sid, "username": body.username, "userId": context["id"]}
+        return {"username": username, "userId": user["id"], "isAdmin": bool(user["is_admin"])}
+    return {"sessionId": sid, "username": username, "userId": user["id"], "isAdmin": bool(user["is_admin"])}
 
 
 @router.post("/api/logout")
@@ -127,4 +149,4 @@ async def logout(response: Response, sess: dict = Depends(get_current_session)):
 
 @router.get("/api/me")
 async def me(sess: dict = Depends(get_current_session)):
-    return {"username": sess["username"], "userId": sess.get("user_id")}
+    return {"username": sess["username"], "userId": sess.get("user_id"), "isAdmin": bool(sess.get("is_admin"))}

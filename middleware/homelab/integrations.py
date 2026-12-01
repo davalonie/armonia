@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException
 
 import db
-from homelab import artist_ids, store
+from homelab import store
 from services.credentials import cipher
 
 
@@ -28,14 +28,8 @@ def configuration():
     if not file:
         return {"users": {}}
     config = json.loads(Path(file).read_text())
-    urls, remote_users, bridge_keys = set(), set(), set()
+    remote_users, bridge_keys = set(), set()
     for entry in config.get("users", {}).values():
-        url = entry.get("koito_url", "").rstrip("/")
-        if url:
-            fixed_origin(url)
-            if url.lower() in urls:
-                raise RuntimeError("each user requires a separate Koito instance")
-            urls.add(url.lower())
         remote = str(entry.get("aurral_user_id", ""))
         if remote:
             if remote in remote_users:
@@ -56,10 +50,6 @@ def account(user):
     return row
 
 
-def koito_token(user):
-    return Path(account(user)["koito_token_file"]).read_text().strip()
-
-
 async def request_json(url, method="GET", *, headers=None, body=None, params=None):
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as c:
@@ -75,18 +65,6 @@ async def request_json(url, method="GET", *, headers=None, body=None, params=Non
                 return json.loads(content)
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(502, "linked music service unavailable") from exc
-
-
-async def koito_read(user, kind="artists", period="month", page=1, limit=25):
-    if kind not in {"artists", "tracks", "albums"} or period not in {"week", "month", "year", "all_time"}:
-        raise HTTPException(422, "invalid statistics query")
-    data = await request_json(account(user)["koito_url"].rstrip("/") + f"/apis/web/v1/top/{kind}",
-        headers={"Authorization": "Token " + koito_token(user)},
-        params={"period": period, "page": page, "limit": min(limit, 50)})
-    if kind == "artists":
-        with store.connection() as c:
-            return artist_ids.supplement(c, user, data)
-    return data
 
 
 def aurral_origin():

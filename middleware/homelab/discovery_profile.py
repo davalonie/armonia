@@ -19,7 +19,7 @@ from weakref import WeakValueDictionary
 import httpx
 from fastapi import HTTPException
 
-from homelab import artist_ids, integrations, matcher, store
+from homelab import artist_ids, integrations, listening_stats, matcher, store
 
 METADATA_USER_AGENT = "ArmoniaHomelab/0.1 (private artist identity adapter)"
 VERSION = 1
@@ -269,10 +269,8 @@ async def identify(user, artist):
 
 async def profile(user):
     init()
-    ranking = filter_ranking(user, await integrations.koito_read(user, limit=50))
-    artists = [e["item"] for e in ranking.get("items", []) if e.get("item", {}).get("name")]
-    # Provider order is Koito's listening ranking. No global-library or chart seeds. An entry that is a
-    # credit of several artists gives each of them (its Koito MBID, if any, belongs to no single one).
+    artists = [{"name": name} for name in listening_stats.artist_seeds(user, int(time.time()))]
+    # Seeds and their order come only from this user's private Requiem listen history.
     wanted, seen = [], set()
     for artist in artists[:MAX_SEEDS]:
         names = seed_names(artist["name"])

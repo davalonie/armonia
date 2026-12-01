@@ -24,6 +24,10 @@ data class UserResponse(
     val username: String
 )
 
+data class SetupStatusResponse(val required: Boolean)
+data class SetupAdminRequest(val username: String, val password: String)
+data class SetupAdminResponse(val ok: Boolean, val username: String, val navidromeReady: Boolean = false)
+
 // ── Search & download ────────────────────────────────────────────────────────
 
 data class SearchRequest(
@@ -182,6 +186,13 @@ data class OkResponse(val ok: Boolean)
 
 interface ArmoniaApi {
     // Auth
+    @GET("/api/setup/status")
+    suspend fun setupStatus(): Response<SetupStatusResponse>
+
+    @Headers("X-Music-Client: web")
+    @POST("/api/setup/admin")
+    suspend fun setupAdmin(@Body request: SetupAdminRequest): Response<SetupAdminResponse>
+
     @POST("/api/login")
     suspend fun login(@Body request: LoginRequest): Response<LoginResponse>
 

@@ -16,7 +16,8 @@ import httpx
 from fastapi import HTTPException
 
 import db
-from config import NAVIDROME_URL
+from config import MUSIC_DIR, NAVIDROME_EXTAUTH_USER_HEADER, NAVIDROME_URL
+from services import safe_files
 
 log = logging.getLogger(__name__)
 
@@ -25,9 +26,28 @@ log = logging.getLogger(__name__)
 _client_scope = ContextVar("navidrome_client", default=None)
 
 
+async def _attach_requiem_identity(request: httpx.Request) -> None:
+    """Pass the locally authenticated account to Navidrome's trusted ExtAuth."""
+    if not NAVIDROME_EXTAUTH_USER_HEADER:
+        return
+    username = request.url.params.get("u")
+    if username:
+        request.headers[NAVIDROME_EXTAUTH_USER_HEADER] = username
+
+
+def identity_headers(username: str) -> dict[str, str]:
+    return {NAVIDROME_EXTAUTH_USER_HEADER: username} if NAVIDROME_EXTAUTH_USER_HEADER else {}
+
+
+def _client_options(kwargs):
+    hooks = dict(kwargs.pop("event_hooks", {}) or {})
+    hooks["request"] = [*hooks.get("request", []), _attach_requiem_identity]
+    return {**kwargs, "event_hooks": hooks}
+
+
 @asynccontextmanager
 async def connection_scope():
-    async with httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False) as client:
+    async with httpx.AsyncClient(**_client_options({"timeout": 30, "trust_env": False, "follow_redirects": False})) as client:
         token = _client_scope.set(client)
         try:
             yield
@@ -41,7 +61,7 @@ async def _client(**kwargs):
     if current is not None:
         yield current
     else:
-        async with httpx.AsyncClient(**kwargs) as client:
+        async with httpx.AsyncClient(**_client_options(kwargs)) as client:
             yield client
 
 
@@ -92,6 +112,19 @@ async def ping(username: str, salt: str, token: str) -> dict[str, Any]:
         )
         r.raise_for_status()
         return r.json().get("subsonic-response", {})
+
+
+async def music_folders(username: str, salt: str, token: str) -> list[dict[str, Any]]:
+    async with _client(timeout=10) as client:
+        r = await client.get(
+            f"{NAVIDROME_URL}/rest/getMusicFolders",
+            params=auth_params(username, salt, token),
+        )
+        r.raise_for_status()
+    body = r.json().get("subsonic-response", {})
+    if body.get("status") != "ok":
+        raise RuntimeError("Navidrome rejected the music-folder request")
+    return body.get("musicFolders", {}).get("musicFolder", []) or []
 
 
 async def is_admin(username: str, salt: str, token: str) -> bool:
@@ -155,6 +188,162 @@ def scan_target(library_id: int | None, library_root: str | None, folder: str | 
 
 # username -> library id, for sessions created before ids were stored.
 _library_id_cache: dict[str, int] = {}
+
+# The first ExtAuth identity on a fresh Navidrome instance becomes its admin.
+# Reserve that identity for Requiem's provisioning API; local Requiem accounts
+# are then ordinary Navidrome users and can be granted exactly one library.
+PROVISIONER_USERNAME = "requiem-internal-admin"
+_provisioner_lock = asyncio.Lock()
+_provisioner_ready = False
+
+
+async def _native_request(manager_username: str, method: str, path: str, *, params=None, payload=None):
+    async with _client(timeout=20, trust_env=False, follow_redirects=False) as client:
+        response = await client.request(
+            method, f"{NAVIDROME_URL}/api/{path.lstrip('/')}", params=params,
+            json=payload, headers=identity_headers(manager_username),
+        )
+        response.raise_for_status()
+        if response.content:
+            return response.json()
+        return None
+
+
+async def _admin_items(resource: str, manager_username: str) -> list[dict[str, Any]]:
+    """Read a paginated Native API collection without imposing a user limit."""
+    items: list[dict[str, Any]] = []
+    start = 0
+    page_size = 100
+    while True:
+        page = await _native_request(
+            manager_username, "GET", f"{resource}/",
+            params={"_start": start, "_end": start + page_size},
+        )
+        if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+            raise RuntimeError(f"Navidrome returned an invalid {resource} collection")
+        items.extend(page)
+        if len(page) < page_size:
+            return items
+        start += len(page)
+
+
+async def _demote_legacy_admin(manager_username: str, legacy_username: str) -> None:
+    if legacy_username.casefold() == PROVISIONER_USERNAME.casefold():
+        return
+    nav_users = await _admin_items("user", manager_username)
+    legacy = next((row for row in nav_users
+                   if str(row.get("userName", row.get("username", ""))).casefold()
+                   == legacy_username.casefold()), None)
+    if legacy and legacy.get("isAdmin"):
+        await _native_request(
+            manager_username, "PUT", f"user/{legacy['id']}/",
+            payload={**_user_update_payload(legacy), "isAdmin": False},
+        )
+
+
+async def ensure_provisioner(manager_candidate: tuple[str, str, str] | None = None) -> None:
+    """Create and verify Requiem's private Navidrome administrator identity."""
+    global _provisioner_ready
+    async with _provisioner_lock:
+        if _provisioner_ready:
+            if manager_candidate:
+                candidate_name, candidate_salt, candidate_token = manager_candidate
+                if await is_admin(candidate_name, candidate_salt, candidate_token):
+                    await _demote_legacy_admin(PROVISIONER_USERNAME, candidate_name)
+            return
+        if not NAVIDROME_EXTAUTH_USER_HEADER:
+            raise RuntimeError("Navidrome external authentication is not configured")
+        # ExtAuth ignores Subsonic credentials from the trusted Requiem IP.
+        # A fresh random pair avoids keeping any reusable password in config.
+        salt, token = secrets.token_hex(16), secrets.token_hex(32)
+        result = await ping(PROVISIONER_USERNAME, salt, token)
+        if result.get("status") != "ok":
+            raise RuntimeError("Navidrome did not accept the Requiem provisioner identity")
+        if not await is_admin(PROVISIONER_USERNAME, salt, token):
+            if not manager_candidate:
+                raise RuntimeError("Navidrome needs an existing administrator to migrate its accounts")
+            candidate_name, candidate_salt, candidate_token = manager_candidate
+            if not await is_admin(candidate_name, candidate_salt, candidate_token):
+                raise RuntimeError("no Navidrome administrator is available for library provisioning")
+            nav_users = await _admin_items("user", candidate_name)
+            internal = next((row for row in nav_users
+                             if str(row.get("userName", row.get("username", ""))).casefold()
+                             == PROVISIONER_USERNAME.casefold()), None)
+            if internal:
+                await _native_request(candidate_name, "PUT", f"user/{internal['id']}/",
+                                      payload={**_user_update_payload(internal), "isAdmin": True})
+            else:
+                await _native_request(candidate_name, "POST", "user/", payload={
+                    "userName": PROVISIONER_USERNAME,
+                    "name": "Requiem internal administrator",
+                    "password": secrets.token_urlsafe(48),
+                    "isAdmin": True,
+                })
+            # Recheck through the reserved identity before removing the legacy
+            # admin role, so a failed promotion cannot strand management.
+            result = await ping(PROVISIONER_USERNAME, salt, token)
+            if result.get("status") != "ok" or not await is_admin(PROVISIONER_USERNAME, salt, token):
+                raise RuntimeError("Navidrome could not promote Requiem's internal administrator")
+            await _demote_legacy_admin(PROVISIONER_USERNAME, candidate_name)
+        _provisioner_ready = True
+
+
+async def _admin_request(method: str, path: str, *, params=None, payload=None):
+    await ensure_provisioner()
+    return await _native_request(PROVISIONER_USERNAME, method, path, params=params, payload=payload)
+
+
+def _user_update_payload(user: dict) -> dict[str, Any]:
+    return {
+        "userName": user.get("userName", user.get("username", "")),
+        "name": user.get("name", ""),
+        "email": user.get("email", ""),
+        "isAdmin": bool(user.get("isAdmin")),
+        "scrobbleFilter": user.get("scrobbleFilter", ""),
+    }
+
+
+async def provision_user_library(
+    user: dict, manager_candidate: tuple[str, str, str] | None = None,
+) -> tuple[str, int, str]:
+    """Ensure a local user has one Navidrome identity and one private library."""
+    await ensure_provisioner(manager_candidate)
+    user_id = str(user["id"])
+    username = str(user["username"])
+    path = (Path(MUSIC_DIR) / "users" / user_id).as_posix()
+    root = safe_files.library_root(path, MUSIC_DIR)
+    with safe_files.directory(root, create=True):
+        pass
+
+    nav_users = await _admin_items("user", PROVISIONER_USERNAME)
+    nav_user = next((row for row in nav_users
+                     if str(row.get("userName", row.get("username", ""))).casefold() == username.casefold()), None)
+    if not nav_user:
+        # The ExtAuth ping in login should have provisioned this identity first.
+        raise RuntimeError("Navidrome did not create the authenticated account")
+    nav_user_id = str(nav_user.get("id") or "")
+    if not nav_user_id or nav_user.get("isAdmin"):
+        raise RuntimeError("local accounts must not use Navidrome administrator identities")
+
+    libraries = await _admin_items("library", PROVISIONER_USERNAME)
+    library = next((row for row in libraries if row.get("path") == path), None)
+    if library is None:
+        await _admin_request("POST", "library/", payload={
+            "name": f"Requiem - {username}",
+            "path": path,
+            "defaultNewUsers": False,
+        })
+        libraries = await _admin_items("library", PROVISIONER_USERNAME)
+        library = next((row for row in libraries if row.get("path") == path), None)
+    if not library or not isinstance(library.get("id"), int):
+        raise RuntimeError("Navidrome did not create the personal music library")
+
+    library_id = int(library["id"])
+    await _admin_request(
+        "PUT", f"user/{nav_user_id}/library/", payload={"libraryIds": [library_id]},
+    )
+    db.set_user_library(user_id, nav_user_id, library_id, path)
+    return nav_user_id, library_id, path
 
 
 async def require_library_access(sess: dict) -> int:

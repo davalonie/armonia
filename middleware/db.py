@@ -40,6 +40,40 @@ def init_db() -> None:
                 expires_at INTEGER NOT NULL
             )
         """)
+        # Requiem's local account directory is independent from Navidrome's
+        # service accounts. The first local account is created through the
+        # one-time setup endpoint; later accounts require an administrator.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                password_hash TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL,
+                navidrome_user_id TEXT,
+                library_id INTEGER,
+                library_path TEXT
+            )
+        """)
+        # Navidrome identities and libraries are provisioned lazily on first
+        # login. Keep their stable IDs on the local account so later logins do
+        # not need to enumerate all Navidrome users/libraries again.
+        ucols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        personal_library_migration = not {
+            "navidrome_user_id", "library_id", "library_path",
+        }.issubset(ucols)
+        for column, definition in (
+            ("navidrome_user_id", "TEXT"),
+            ("library_id", "INTEGER"),
+            ("library_path", "TEXT"),
+        ):
+            if column not in ucols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+        if personal_library_migration:
+            # Old sessions were authorized against the shared music root. Do
+            # not let them bypass the new per-user Navidrome library grants.
+            conn.execute("DELETE FROM sessions")
         # Migrate token-schema DBs that predate the is_admin column. Existing
         # sessions default to non-admin until the user logs in again.
         scols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
@@ -143,6 +177,80 @@ def _conn():
         raise
     finally:
         conn.close()
+
+
+def setup_required() -> bool:
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+
+
+def get_user(username: str) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+        return dict(row) if row else None
+
+
+def get_user_by_id(user_id: str) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def set_user_library(user_id: str, navidrome_user_id: str, library_id: int, library_path: str) -> None:
+    with _conn() as c:
+        updated = c.execute(
+            "UPDATE users SET navidrome_user_id=?,library_id=?,library_path=? WHERE id=? AND is_active=1",
+            (navidrome_user_id, int(library_id), library_path, user_id),
+        ).rowcount
+        if not updated:
+            raise HTTPException(409, "account changed while provisioning its library")
+
+
+def list_users() -> list[dict]:
+    with _conn() as c:
+        return [dict(row) for row in c.execute(
+            "SELECT id,username,is_admin,is_active,created_at FROM users ORDER BY username COLLATE NOCASE"
+        )]
+
+
+def create_first_admin(username: str, password_hash: str) -> dict | None:
+    """Atomically create the sole first-run administrator, or return None if claimed."""
+    user_id = secrets.token_urlsafe(18)
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            return None
+        c.execute(
+            "INSERT INTO users(id,username,password_hash,is_admin,is_active,created_at) VALUES(?,?,?,1,1,?)",
+            (user_id, username, password_hash, int(time.time())),
+        )
+    return {"id": user_id, "username": username, "is_admin": True}
+
+
+def create_user(username: str, password_hash: str, *, is_admin: bool = False) -> dict:
+    user_id = secrets.token_urlsafe(18)
+    with _conn() as c:
+        c.execute(
+            "INSERT INTO users(id,username,password_hash,is_admin,is_active,created_at) VALUES(?,?,?,?,1,?)",
+            (user_id, username, password_hash, int(is_admin), int(time.time())),
+        )
+    return {"id": user_id, "username": username, "is_admin": bool(is_admin), "is_active": True}
+
+
+def set_user_active(user_id: str, active: bool) -> bool:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT is_admin,is_active FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            return False
+        if row["is_admin"] and not active:
+            count = c.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND is_active=1").fetchone()[0]
+            if count <= 1:
+                raise HTTPException(409, "the last active administrator cannot be disabled")
+        c.execute("UPDATE users SET is_active=? WHERE id=?", (int(active), user_id))
+        if not active:
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    return True
 
 
 def session_key(sid: str) -> str:

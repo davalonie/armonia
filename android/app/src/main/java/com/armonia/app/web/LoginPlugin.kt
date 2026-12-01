@@ -1,6 +1,7 @@
 package com.armonia.app.web
 
 import androidx.lifecycle.lifecycleScope
+import com.armonia.app.data.api.SetupAdminRequest
 import com.armonia.app.security.BrowserLogin
 import com.armonia.app.security.PasswordLogin
 import com.getcapacitor.JSObject
@@ -11,7 +12,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** What the sign-in page needs from the phone: the last server and user, and the two ways in. */
+/** Native server discovery, first-admin setup, and sign-in for the isolated login activity. */
 @CapacitorPlugin(name = "ArmoniaLogin")
 class LoginPlugin : Plugin() {
     private val screen get() = activity as LoginActivity
@@ -26,6 +27,50 @@ class LoginPlugin : Plugin() {
     @PluginMethod fun authentik(call: PluginCall) {
         screen.lifecycleScope.launch {
             call.resolve(JSObject().put("enabled", BrowserLogin.available(call.getString("server").orEmpty())))
+        }
+    }
+
+    @PluginMethod fun setupStatus(call: PluginCall) {
+        screen.lifecycleScope.launch {
+            val server = BrowserLogin.origin(call.getString("server").orEmpty())
+            if (server == null) {
+                call.reject("Introduce el origen del servidor con HTTPS (HTTP disponible en debug)")
+                return@launch
+            }
+            try {
+                screen.prefs.saveServerUrl(server)
+                val response = screen.api.setupStatus()
+                if (!response.isSuccessful) {
+                    call.reject("No se pudo consultar la configuración inicial (HTTP ${response.code()})")
+                    return@launch
+                }
+                call.resolve(JSObject().put("required", response.body()?.required ?: false))
+            } catch (_: Exception) {
+                call.reject("No se pudo conectar con el servidor")
+            }
+        }
+    }
+
+    @PluginMethod fun createAdmin(call: PluginCall) {
+        screen.lifecycleScope.launch {
+            val server = BrowserLogin.origin(call.getString("server").orEmpty())
+            if (server == null) {
+                call.reject("Introduce el origen del servidor con HTTPS (HTTP disponible en debug)")
+                return@launch
+            }
+            try {
+                screen.prefs.saveServerUrl(server)
+                val response = screen.api.setupAdmin(SetupAdminRequest(
+                    call.getString("username").orEmpty().trim(), call.getString("password").orEmpty()))
+                val result = response.body()
+                if (!response.isSuccessful || result?.ok != true) {
+                    call.reject("No se pudo crear el administrador (HTTP ${response.code()})")
+                    return@launch
+                }
+                call.resolve(JSObject().put("username", result.username).put("navidromeReady", result.navidromeReady))
+            } catch (_: Exception) {
+                call.reject("No se pudo conectar con el servidor")
+            }
         }
     }
 
